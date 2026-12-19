@@ -1,0 +1,326 @@
+input_boolean:
+  boiler_v2_aktiivne:
+    name: Boiler v2 aktiivne
+    icon: mdi:water-boiler-auto
+
+input_datetime:
+  boiler_hommik_valmis:
+    name: Boileri vesi soe hommikul kell
+    has_date: false
+    has_time: true
+    initial: "06:30"
+  boiler_ohtu_valmis:
+    name: Boileri vesi soe õhtul kell
+    has_date: false
+    has_time: true
+    initial: "18:00"
+
+input_number:
+  boiler_tunde_perioodis:
+    name: Boileri küte 24 h kohta
+    min: 0.25
+    max: 12
+    step: 0.25
+    initial: 4
+    unit_of_measurement: h
+    mode: box
+    icon: mdi:timer-outline
+  boiler_min_hommikuks:
+    name: Boileri min küte enne hommikut
+    min: 0
+    max: 12
+    step: 0.25
+    initial: 1
+    unit_of_measurement: h
+    mode: box
+    icon: mdi:weather-night
+  boiler_min_ohtuks:
+    name: Boileri min küte enne õhtut
+    min: 0
+    max: 12
+    step: 0.25
+    initial: 0
+    unit_of_measurement: h
+    mode: box
+    icon: mdi:white-balance-sunny
+  boiler_legionella_tunde:
+    name: Boileri legionella-kütte pikkus
+    min: 0
+    max: 6
+    step: 0.5
+    initial: 3
+    unit_of_measurement: h
+    mode: box
+    icon: mdi:bacteria-outline
+
+input_select:
+  boiler_legionella_paev:
+    name: Boileri legionella öö algab
+    options:
+      - esmaspäev
+      - teisipäev
+      - kolmapäev
+      - neljapäev
+      - reede
+      - laupäev
+      - pühapäev
+    initial: laupäev
+    icon: mdi:calendar-week
+  boiler_vorgupakett:
+    name: Elektrilevi võrgupakett
+    options:
+      - Võrk 1
+      - Võrk 2
+      - Võrk 4
+      - Võrk 5
+    initial: Võrk 4
+    icon: mdi:transmission-tower
+
+template:
+  - triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        minutes: "/15"
+      - trigger: state
+        entity_id:
+          - input_datetime.boiler_hommik_valmis
+          - input_datetime.boiler_ohtu_valmis
+          - input_number.boiler_tunde_perioodis
+          - input_number.boiler_min_hommikuks
+          - input_number.boiler_min_ohtuks
+          - input_number.boiler_legionella_tunde
+          - input_select.boiler_legionella_paev
+          - input_select.boiler_vorgupakett
+    actions:
+      - variables:
+          np_tana: "{{ (now() - timedelta(hours=1)).date() }}"
+          eile: {}
+          tana: {}
+          homme: {}
+      - action: nordpool.get_prices_for_date
+        continue_on_error: true
+        data:
+          config_entry: 01K8VKFG1EJN6GEQDKMSNAN0SH
+          date: "{{ (as_datetime(np_tana) - timedelta(days=1)).date() }}"
+          areas: EE
+          currency: EUR
+        response_variable: eile
+      - action: nordpool.get_prices_for_date
+        continue_on_error: true
+        data:
+          config_entry: 01K8VKFG1EJN6GEQDKMSNAN0SH
+          date: "{{ np_tana }}"
+          areas: EE
+          currency: EUR
+        response_variable: tana
+      - action: nordpool.get_prices_for_date
+        continue_on_error: true
+        data:
+          config_entry: 01K8VKFG1EJN6GEQDKMSNAN0SH
+          date: "{{ (as_datetime(np_tana) + timedelta(days=1)).date() }}"
+          areas: EE
+          currency: EUR
+        response_variable: homme
+      - variables:
+          tulemus: >
+            {% set tar = {'Võrk 1': [0.0957, 0.0957, 0.0957, 0.0957],
+                          'Võrk 2': [0.0753, 0.0435, 0.0753, 0.0435],
+                          'Võrk 4': [0.0458, 0.0260, 0.0458, 0.0260],
+                          'Võrk 5': [0.0656, 0.0376, 0.1014, 0.0588]} %}
+            {% set pakett = states('input_select.boiler_vorgupakett') %}
+            {% set t4 = tar[pakett] if pakett in tar else tar['Võrk 4'] %}
+            {% set pyhad = ['2026-01-01','2026-02-24','2026-04-03','2026-05-01','2026-06-23','2026-06-24',
+                            '2026-08-20','2026-12-24','2026-12-25','2026-12-26',
+                            '2027-01-01','2027-02-24','2027-03-26','2027-05-01','2027-06-23','2027-06-24',
+                            '2027-08-20','2027-12-24','2027-12-25','2027-12-26'] %}
+            {% set nh = namespace(h=[]) %}
+            {% for src in [eile, tana, homme] %}
+              {% if src is mapping and 'EE' in src %}
+                {% for x in src['EE'] %}
+                  {% set ts = as_timestamp(x.start) | int %}
+                  {% set p = (ts | timestamp_custom('%Y-%m-%d|%w|%H|%m|%z')).split('|') %}
+                  {% set tund = p[2] | int %}
+                  {% set kuu = p[3] | int %}
+                  {% set puhkus = p[1] in ['0', '6'] or p[0] in pyhad %}
+                  {% set suvi = p[4] == '+0300' %}
+                  {% set paevane = (not puhkus) and (8 if suvi else 7) <= tund and tund < (23 if suvi else 22) %}
+                  {% set tipp = pakett == 'Võrk 5' and kuu in [11, 12, 1, 2, 3]
+                                and ((16 <= tund and tund < 20) or ((not puhkus) and 9 <= tund and tund < 12)) %}
+                  {% set vork = (t4[3] if puhkus else t4[2]) if tipp else (t4[0] if paevane else t4[1]) %}
+                  {% set nh.h = nh.h + [{'ts': ts, 'price': x.price / 1000 + vork}] %}
+                {% endfor %}
+              {% endif %}
+            {% endfor %}
+            {% set hinnad = nh.h | sort(attribute='ts') %}
+            {% set hm = states('input_datetime.boiler_hommik_valmis') %}
+            {% set oh = states('input_datetime.boiler_ohtu_valmis') %}
+            {% set th = today_at(hm if hm not in ['unknown', 'unavailable'] else '06:30') %}
+            {% set to = today_at(oh if oh not in ['unknown', 'unavailable'] else '18:00') %}
+            {% set d1 = timedelta(days=1) %}
+            {% set p0 = to - d1 if now() < to else to %}
+            {% set oo_pikkus = th + d1 - to %}
+            {% set N = (states('input_number.boiler_tunde_perioodis') | float(4) * 4) | round(0) | int %}
+            {% set M_oo = (states('input_number.boiler_min_hommikuks') | float(1) * 4) | round(0) | int %}
+            {% set M_pv = (states('input_number.boiler_min_ohtuks') | float(0) * 4) | round(0) | int %}
+            {% set L = (states('input_number.boiler_legionella_tunde') | float(0) * 4) | int %}
+            {% set paevad = ['esmaspäev','teisipäev','kolmapäev','neljapäev','reede','laupäev','pühapäev'] %}
+            {% set lp = states('input_select.boiler_legionella_paev') %}
+            {% set leg_paev = paevad.index(lp) if lp in paevad else 5 %}
+            {% set ns = namespace(valitud=[], info=[]) %}
+            {% for ps in [p0, p0 + d1] %}
+              {% set a = as_timestamp(ps) %}
+              {% set k = as_timestamp(ps + oo_pikkus) %}
+              {% set b = as_timestamp(ps + d1) %}
+              {% set koik = hinnad | selectattr('ts', '>=', a) | selectattr('ts', '<', b) | list %}
+              {% set oo = koik | selectattr('ts', '<', k) | list %}
+              {% set pv = koik | selectattr('ts', '>=', k) | list %}
+              {% set nw = namespace(v=[], parim=0, summa=999999999) %}
+              {% if L > 0 and L <= oo | count and ps.weekday() == leg_paev %}
+                {% for i in range(oo | count - L + 1) %}
+                  {% set s = oo[i:i+L] | map(attribute='price') | sum %}
+                  {% if s < nw.summa %}
+                    {% set nw.summa = s %}
+                    {% set nw.parim = i %}
+                  {% endif %}
+                {% endfor %}
+                {% set nw.v = oo[nw.parim:nw.parim+L] | map(attribute='ts') | list %}
+              {% endif %}
+              {% set puudu = M_oo - nw.v | count %}
+              {% if puudu > 0 %}
+                {% set nw.v = nw.v + ((oo | rejectattr('ts', 'in', nw.v) | sort(attribute='price'))[:puudu] | map(attribute='ts') | list) %}
+              {% endif %}
+              {% if M_pv > 0 %}
+                {% set nw.v = nw.v + ((pv | rejectattr('ts', 'in', nw.v) | sort(attribute='price'))[:M_pv] | map(attribute='ts') | list) %}
+              {% endif %}
+              {% set puudu = N - nw.v | count %}
+              {% if puudu > 0 %}
+                {% set nw.v = nw.v + ((koik | rejectattr('ts', 'in', nw.v) | sort(attribute='price'))[:puudu] | map(attribute='ts') | list) %}
+              {% endif %}
+              {% set ns.valitud = ns.valitud + nw.v %}
+              {% set ns.info = ns.info + [ps.strftime('%d.%m %H:%M') ~ ' → ' ~ (ps + d1).strftime('%d.%m %H:%M') ~ ': küte ' ~ (nw.v | count / 4) ~ ' h, hindu teada ' ~ (koik | count / 4) ~ ' h'] %}
+            {% endfor %}
+            {{ {'plaan': ns.valitud | unique | sort | list,
+                'aknad': ns.info,
+                'koguhinnad': hinnad,
+                'teada_kuni': ((hinnad | map(attribute='ts') | max) + 900) if hinnad | count > 0 else 0} }}
+          plaani_keskmine: >
+            {% set h = tulemus.koguhinnad | selectattr('ts', 'in', tulemus.plaan) | map(attribute='price') | list %}
+            {{ ((h | sum) / (h | count)) | round(5) if h | count > 0 else none }}
+          paeva_keskmine: >
+            {% set a = as_timestamp(today_at()) %}
+            {% set h = tulemus.koguhinnad | selectattr('ts', '>=', a) | selectattr('ts', '<', a + 86400) | map(attribute='price') | list %}
+            {{ ((h | sum) / (h | count)) | round(5) if h | count > 0 else none }}
+    sensor:
+      - name: Boiler plaan
+        unique_id: boiler_v2_plaan
+        icon: mdi:calendar-clock
+        unit_of_measurement: veerandtundi
+        state: "{{ tulemus.plaan | count }}"
+        attributes:
+          plaan: "{{ tulemus.plaan }}"
+          aknad: "{{ tulemus.aknad }}"
+          teada_kuni: "{{ tulemus.teada_kuni }}"
+          arvutatud: "{{ as_timestamp(now()) | int }}"
+          plaani_kellaajad: "{{ tulemus.plaan | map('timestamp_custom', '%d.%m %H:%M') | join(', ') }}"
+          plaani_keskmine_koguhind: "{{ plaani_keskmine }}"
+          paeva_keskmine_koguhind: "{{ paeva_keskmine }}"
+          hinnad_algus: >
+            {% set a = ((as_timestamp(now()) // 900) * 900) | int %}
+            {% set ts = tulemus.koguhinnad | selectattr('ts', '>=', a) | map(attribute='ts') | list %}
+            {{ ts[0] if ts | count > 0 else 0 }}
+          hinnad_ette: >
+            {% set a = ((as_timestamp(now()) // 900) * 900) | int %}
+            {{ tulemus.koguhinnad | selectattr('ts', '>=', a) | map(attribute='price')
+               | map('multiply', 100) | map('round', 1) | list }}
+
+  - sensor:
+      - name: Elektri koguhind praegu
+        unique_id: elektri_koguhind_praegu
+        icon: mdi:cash-clock
+        unit_of_measurement: EUR/kWh
+        state_class: measurement
+        state: >
+          {% set tar = {'Võrk 1': [0.0957, 0.0957, 0.0957, 0.0957],
+                        'Võrk 2': [0.0753, 0.0435, 0.0753, 0.0435],
+                        'Võrk 4': [0.0458, 0.0260, 0.0458, 0.0260],
+                        'Võrk 5': [0.0656, 0.0376, 0.1014, 0.0588]} %}
+          {% set pakett = states('input_select.boiler_vorgupakett') %}
+          {% set t4 = tar[pakett] if pakett in tar else tar['Võrk 4'] %}
+          {% set pyhad = ['2026-01-01','2026-02-24','2026-04-03','2026-05-01','2026-06-23','2026-06-24',
+                          '2026-08-20','2026-12-24','2026-12-25','2026-12-26',
+                          '2027-01-01','2027-02-24','2027-03-26','2027-05-01','2027-06-23','2027-06-24',
+                          '2027-08-20','2027-12-24','2027-12-25','2027-12-26'] %}
+          {% set t = now() %}
+          {% set puhkus = t.weekday() >= 5 or t.strftime('%Y-%m-%d') in pyhad %}
+          {% set suvi = t.utcoffset().total_seconds() == 10800 %}
+          {% set paevane = (not puhkus) and (8 if suvi else 7) <= t.hour and t.hour < (23 if suvi else 22) %}
+          {% set tipp = pakett == 'Võrk 5' and t.month in [11, 12, 1, 2, 3]
+                        and ((16 <= t.hour and t.hour < 20) or ((not puhkus) and 9 <= t.hour and t.hour < 12)) %}
+          {% set vork = (t4[3] if puhkus else t4[2]) if tipp else (t4[0] if paevane else t4[1]) %}
+          {{ (states('sensor.nord_pool_ee_current_price') | float(0) + vork) | round(5) }}
+        availability: "{{ has_value('sensor.nord_pool_ee_current_price') }}"
+
+  - binary_sensor:
+      - name: Boiler peaks kütma
+        unique_id: boiler_v2_peaks_kutma
+        icon: mdi:fire
+        state: >
+          {% set plaan = state_attr('sensor.boiler_plaan', 'plaan') %}
+          {% set arv = state_attr('sensor.boiler_plaan', 'arvutatud') | int(0) %}
+          {% set teada = state_attr('sensor.boiler_plaan', 'teada_kuni') | int(0) %}
+          {% set nyyd = as_timestamp(now()) %}
+          {% if plaan is not iterable or plaan is string or nyyd - arv > 3600 or nyyd >= teada %}
+            true
+          {% else %}
+            {{ ((nyyd // 900) * 900) | int in plaan }}
+          {% endif %}
+
+sensor:
+  - platform: history_stats
+    name: Boileri relee sees täna
+    unique_id: boiler_relee_sees_tana
+    entity_id: switch.shelly1g4_a085e3c8a6b4
+    state: "on"
+    type: time
+    start: "{{ today_at() }}"
+    end: "{{ now() }}"
+
+automation:
+  - id: boiler_v2_juhtimine
+    alias: "Boiler v2: kütab plaani järgi"
+    description: >-
+      Lülitab boileri sisse, kui praegune veerandtund on plaanis.
+      Kui plaani pole või see on vana, jääb boiler ohutuse mõttes sisse.
+      Sisse/välja lülitatakse v2 abimehega "Boiler v2 aktiivne", mitte seda automaatikat.
+    initial_state: true
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.boiler_peaks_kutma
+      - trigger: state
+        entity_id: input_boolean.boiler_v2_aktiivne
+        to: "on"
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        minutes: "/15"
+        seconds: 10
+    conditions:
+      - condition: state
+        entity_id: input_boolean.boiler_v2_aktiivne
+        state: "on"
+    actions:
+      - if:
+          - condition: state
+            entity_id: binary_sensor.boiler_peaks_kutma
+            state: "off"
+        then:
+          - action: switch.turn_off
+            target:
+              entity_id: switch.shelly1g4_a085e3c8a6b4
+        else:
+          - action: switch.turn_on
+            target:
+              entity_id: switch.shelly1g4_a085e3c8a6b4
+

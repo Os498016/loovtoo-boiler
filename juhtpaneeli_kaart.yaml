@@ -1,0 +1,82 @@
+title: Boiler
+views:
+  - title: Boiler v2
+    path: boiler
+    cards:
+      - type: entities
+        title: Boiler – odavaim koguhind
+        show_header_toggle: false
+        entities:
+          - entity: input_boolean.boiler_v2_aktiivne
+            name: Automaatne juhtimine (v2)
+          - entity: switch.shelly1g4_a085e3c8a6b4
+            name: Boileri relee
+          - entity: binary_sensor.boiler_peaks_kutma
+            name: Praegu peaks kütma
+          - entity: sensor.elektri_koguhind_praegu
+            name: Koguhind praegu (börs + võrk)
+          - entity: sensor.nord_pool_ee_current_price
+            name: Börsihind praegu
+          - type: attribute
+            entity: sensor.boiler_plaan
+            attribute: plaani_keskmine_koguhind
+            name: Plaani keskmine koguhind
+            suffix: €/kWh
+          - type: attribute
+            entity: sensor.boiler_plaan
+            attribute: paeva_keskmine_koguhind
+            name: Päeva keskmine koguhind
+            suffix: €/kWh
+          - entity: sensor.boileri_relee_sees_tana
+            name: Relee sees täna
+      - type: markdown
+        title: Tulevased hinnad ja kütteplaan
+        content: |-
+          {%- set a = state_attr('sensor.boiler_plaan', 'hinnad_algus') | int(0) -%}
+          {%- set h = state_attr('sensor.boiler_plaan', 'hinnad_ette') -%}
+          {%- set p = state_attr('sensor.boiler_plaan', 'plaan') -%}
+          {%- set plaan = p if p is iterable and p is not string else [] -%}
+          {%- if a == 0 or h is none or h is string or h | count == 0 -%}
+          Hinnad ilmuvad järgmise veerandtunni alguses.
+          {%- else -%}
+          {%- set ns = namespace(r=[]) -%}
+          {%- set h0 = a - a % 3600 -%}
+          {%- for t in range(h0, a + (h | count) * 900, 3600) -%}
+            {%- set ns2 = namespace(c=[]) -%}
+            {%- for q in range(4) -%}
+              {%- set ts = t + q * 900 -%}
+              {%- set i = ((ts - a) / 900) | int -%}
+              {%- if ts >= a and i < h | count -%}
+                {%- set ns2.c = ns2.c + [(h[i] | string | replace('.', ',')) ~ (' 🔥' if ts in plaan else '')] -%}
+              {%- else -%}
+                {%- set ns2.c = ns2.c + [''] -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- set ns.r = ns.r + ['| ' ~ (t | timestamp_custom('%d.%m %H:00')) ~ ' | ' ~ (ns2.c | join(' | ')) ~ ' |'] -%}
+          {%- endfor -%}
+          Koguhind **senti/kWh** (börs + võrgutasu, km-ta). 🔥 = boiler kütab plaani järgi.
+
+          | Kell | :00 | :15 | :30 | :45 |
+          |:--|--:|--:|--:|--:|
+          {{ ns.r | join('\n') }}
+          {%- endif -%}
+      - type: history-graph
+        title: Viimased 24 h
+        hours_to_show: 24
+        entities:
+          - entity: sensor.elektri_koguhind_praegu
+            name: Koguhind
+          - entity: switch.shelly1g4_a085e3c8a6b4
+            name: Boileri relee
+      - type: entities
+        title: Seaded
+        show_header_toggle: false
+        entities:
+          - input_number.boiler_tunde_perioodis
+          - input_number.boiler_min_hommikuks
+          - input_number.boiler_min_ohtuks
+          - input_datetime.boiler_hommik_valmis
+          - input_datetime.boiler_ohtu_valmis
+          - input_number.boiler_legionella_tunde
+          - input_select.boiler_legionella_paev
+          - input_select.boiler_vorgupakett
